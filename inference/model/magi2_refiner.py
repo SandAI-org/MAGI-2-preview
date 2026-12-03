@@ -32,7 +32,6 @@ from typing import (
 import torch
 import torch.nn as nn
 from einops import rearrange, repeat
-from flash_attn.layers.rotary import apply_rotary_emb
 from magi_compiler import magi_compile
 from magi_compiler.api import magi_register_custom_op
 from magi_compiler.config import CompileConfig
@@ -40,6 +39,7 @@ from torch import Tensor
 from torch.nn import Parameter
 
 from inference.common.magi2_config import Magi2RefinerModelConfig as ModelConfig
+from inference.infra.attention_backends import build_refiner_attention, is_hopper_device
 from inference.infra.distributed import psm
 from inference.infra.parallelism.all_to_all_primitive import (
     batch_scatter_head_gather_seqlen,
@@ -49,6 +49,12 @@ from inference.infra.parallelism.context_parallel import ulysses_scheduler
 
 
 logger = logging.getLogger(__name__)
+
+
+def apply_rotary_emb(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+    from flash_attn.layers.rotary import apply_rotary_emb as native_apply_rotary_emb
+
+    return native_apply_rotary_emb(x, cos, sin, *args, **kwargs)
 
 # ============================================================
 # _merge_enum
@@ -1169,11 +1175,8 @@ HAS_MAGI_ATTENTION = importlib.util.find_spec("magi_attention") is not None
 HAS_FA3 = importlib.util.find_spec("flash_attn_interface") is not None
 
 
-def is_hopper_arch() -> bool:
-    if not torch.cuda.is_available():
-        return False
-    major, _ = torch.cuda.get_device_capability()
-    return major >= 9
+def is_hopper_arch(device=None) -> bool:
+    return is_hopper_device(device)
 
 
 @magi_register_custom_op(
@@ -1182,7 +1185,7 @@ def is_hopper_arch() -> bool:
 def flash_attn_func(
     query: torch.Tensor, key: torch.Tensor, value: torch.Tensor
 ) -> torch.Tensor:
-    if HAS_FA3 and is_hopper_arch():
+    if HAS_FA3 and is_hopper_arch(query.device):
         from flash_attn_interface import flash_attn_func as fa3_flash_attn_func
 
         return fa3_flash_attn_func(query, key, value)
@@ -1310,7 +1313,7 @@ def flex_flash_attn_func(
     auto_range_merge: bool = False,
     sparse_load: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    if HAS_MAGI_ATTENTION and is_hopper_arch():
+    if HAS_MAGI_ATTENTION and is_hopper_arch(query.device):
         from magi_attention.api import flex_flash_attn_func as magi_flex_flash_attn_func
 
         kwargs = _adapt_magi_attn_kwargs(
@@ -1613,6 +1616,7 @@ class Attention(torch.nn.Module):
     def __init__(self, config: AttentionConfig):
         super().__init__()
         self.config = config
+        self._attention_backend = build_refiner_attention(config)
 
         self.pre_norm = MultiModalityRMSNorm(
             config.hidden_size, eps=1e-6, num_modality=config.num_modality
@@ -1726,7 +1730,19 @@ class Attention(torch.nn.Module):
         q = apply_rotary_emb(q, cos_emb, sin_emb)
         k = apply_rotary_emb(k, cos_emb, sin_emb)
 
-        if self.config.use_local_attn:
+        if self._attention_backend is not None:
+            attention_kwargs = {"cp_split_sizes": cp_split_sizes}
+            if self.config.use_local_attn:
+                attention_kwargs.update(
+                    q_ranges=local_attn_handler.q_ranges,
+                    k_ranges=local_attn_handler.k_ranges,
+                    attn_type_map=local_attn_handler.attn_type_map,
+                    max_seqlen_q=local_attn_handler.max_seqlen_q,
+                    auto_range_merge=bool(getattr(local_attn_handler, "auto_range_merge", False)),
+                    sparse_load=bool(getattr(local_attn_handler, "sparse_load", False)),
+                )
+            self_attn_out = self._attention_backend(q, k, v, **attention_kwargs)
+        elif self.config.use_local_attn:
             auto_range_merge = bool(
                 getattr(local_attn_handler, "auto_range_merge", False)
             )

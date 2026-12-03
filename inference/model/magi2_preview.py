@@ -31,12 +31,6 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 from einops import rearrange, repeat
-from flash_attn_interface import flash_attn_3_cuda
-from magi_attn_extensions.fa3_interface_with_sink import (
-    FA3VarlenFuncWithSink,
-    fa3_func_with_sink,
-    fa3_varlen_func_with_sink,
-)
 from magi_compiler import magi_compile, magi_register_custom_op
 from inference.flash_mh_moe import (
     compute_topk_probs_and_indices as _mh_moe_compute_topk,
@@ -46,6 +40,7 @@ from inference.flash_mh_moe import (
 from torch.library import triton_op, wrap_triton
 
 from inference.common.magi2_config import ModelConfig, MoEConfig
+from inference.infra.attention_backends import build_preview_attention, require_hopper_device
 from inference.infra.distributed import psm
 from inference.infra.parallelism.all_to_all_primitive import (
     batch_scatter_head_gather_seqlen,
@@ -2111,6 +2106,10 @@ def _fa3_varlen_func_with_sink_inference(
     sink_layout: str,
     deterministic: bool = False,
 ) -> torch.Tensor:
+    require_hopper_device(q.device)
+    from flash_attn_interface import flash_attn_3_cuda
+    from magi_attn_extensions.fa3_interface_with_sink import FA3VarlenFuncWithSink, fa3_varlen_func_with_sink
+
     if torch.is_grad_enabled():
         return fa3_varlen_func_with_sink(
             q,
@@ -2182,6 +2181,7 @@ def _flash_attn_with_sink_impl(
     attn_softcap: float,
     attn_sinks: Optional[torch.Tensor],
 ) -> torch.Tensor:
+    require_hopper_device(q.device)
     q, k, v = q.squeeze(0).bfloat16(), k.squeeze(0).bfloat16(), v.squeeze(0).bfloat16()
     if attn_sinks is not None and attn_sinks.numel() == 0:
         attn_sinks = None
@@ -2208,6 +2208,8 @@ def _flash_attn_with_sink_impl(
             deterministic=os.environ.get("MAGI2_DETERMINISTIC", "0") == "1",
         )
     else:
+        from magi_attn_extensions.fa3_interface_with_sink import fa3_func_with_sink
+
         out = fa3_func_with_sink(
             q.unsqueeze(0),
             k.unsqueeze(0),
@@ -2327,6 +2329,7 @@ class Attention(nn.Module):
     def __init__(self, config: AttentionConfig):
         super().__init__()
         self.config = config
+        self._attention_backend = build_preview_attention(config)
         self.pre_norm = MultiModalityRMSNorm(
             config.hidden_size, eps=1e-6, num_modality=config.num_modality
         )
@@ -2407,15 +2410,27 @@ class Attention(nn.Module):
         sin_emb, cos_emb = rope.tensor_split(2, -1)
         q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
         k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
-        out = flash_attn_with_sink(
-            q,
-            k,
-            v,
-            varlen_handler,
-            cp_split_sizes,
-            self.config.attn_softcap,
-            self.sinks,
-        )
+        if self._attention_backend is None:
+            out = flash_attn_with_sink(
+                q,
+                k,
+                v,
+                varlen_handler,
+                cp_split_sizes,
+                self.config.attn_softcap,
+                self.sinks,
+            )
+        else:
+            out = self._attention_backend(
+                q,
+                k,
+                v,
+                cu_seqlens_q=varlen_handler.cu_seqlens_q,
+                cu_seqlens_k=varlen_handler.cu_seqlens_k,
+                cp_split_sizes=cp_split_sizes,
+                attn_softcap=self.config.attn_softcap,
+                attn_sinks=self.sinks,
+            )
 
         out = modality_dispatcher._permute(out)
         out = out * torch.sigmoid(g)
