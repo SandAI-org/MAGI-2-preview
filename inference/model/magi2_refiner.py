@@ -32,6 +32,7 @@ from typing import (
 import torch
 import torch.nn as nn
 from einops import rearrange, repeat
+from flash_attn.layers.rotary import apply_rotary_emb
 from magi_compiler import magi_compile
 from magi_compiler.api import magi_register_custom_op
 from magi_compiler.config import CompileConfig
@@ -39,7 +40,7 @@ from torch import Tensor
 from torch.nn import Parameter
 
 from inference.common.magi2_config import Magi2RefinerModelConfig as ModelConfig
-from inference.infra.attention_backends import build_refiner_attention, is_hopper_device
+from inference.infra.attention_backends import build_refiner_attention
 from inference.infra.distributed import psm
 from inference.infra.parallelism.all_to_all_primitive import (
     batch_scatter_head_gather_seqlen,
@@ -49,12 +50,6 @@ from inference.infra.parallelism.context_parallel import ulysses_scheduler
 
 
 logger = logging.getLogger(__name__)
-
-
-def apply_rotary_emb(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, *args, **kwargs) -> torch.Tensor:
-    from flash_attn.layers.rotary import apply_rotary_emb as native_apply_rotary_emb
-
-    return native_apply_rotary_emb(x, cos, sin, *args, **kwargs)
 
 # ============================================================
 # _merge_enum
@@ -1175,8 +1170,11 @@ HAS_MAGI_ATTENTION = importlib.util.find_spec("magi_attention") is not None
 HAS_FA3 = importlib.util.find_spec("flash_attn_interface") is not None
 
 
-def is_hopper_arch(device=None) -> bool:
-    return is_hopper_device(device)
+def is_hopper_arch() -> bool:
+    if not torch.cuda.is_available():
+        return False
+    major, _ = torch.cuda.get_device_capability()
+    return major >= 9
 
 
 @magi_register_custom_op(
@@ -1185,7 +1183,7 @@ def is_hopper_arch(device=None) -> bool:
 def flash_attn_func(
     query: torch.Tensor, key: torch.Tensor, value: torch.Tensor
 ) -> torch.Tensor:
-    if HAS_FA3 and is_hopper_arch(query.device):
+    if HAS_FA3 and is_hopper_arch():
         from flash_attn_interface import flash_attn_func as fa3_flash_attn_func
 
         return fa3_flash_attn_func(query, key, value)
@@ -1313,7 +1311,7 @@ def flex_flash_attn_func(
     auto_range_merge: bool = False,
     sparse_load: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    if HAS_MAGI_ATTENTION and is_hopper_arch(query.device):
+    if HAS_MAGI_ATTENTION and is_hopper_arch():
         from magi_attention.api import flex_flash_attn_func as magi_flex_flash_attn_func
 
         kwargs = _adapt_magi_attn_kwargs(

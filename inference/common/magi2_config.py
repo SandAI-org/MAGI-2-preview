@@ -382,17 +382,10 @@ def _read_config_json(config_path: Path) -> dict:
     return _deep_merge(_read_config_json(config_path.parent / base), data)
 
 
-def load_config(config_path: str, *, cli_parse_args: bool | None = None) -> Magi2Config:
+def load_config(config_path: str) -> Magi2Config:
     """Load a Magi2Config from a JSON file.
 
     A config may name another under "extends" and then carry only what it adds
-    or changes. The name is relative to the file doing the extending. Embedded
-    callers can set ``cli_parse_args=False`` to avoid consuming their own CLI;
-    ``None`` retains the standalone command's original settings behavior.
+    or changes. The name is relative to the file doing the extending.
     """
-    data = _read_config_json(Path(config_path))
-    if cli_parse_args is None:
-        return Magi2Config(**data)
-    if not isinstance(cli_parse_args, bool):
-        raise TypeError("cli_parse_args must be bool or None")
-    return Magi2Config(**{**data, "_cli_parse_args": cli_parse_args})
+    return Magi2Config(**_read_config_json(Path(config_path)))

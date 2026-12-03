@@ -123,22 +123,3 @@ def build_refiner_attention(config: object) -> RefinerAttention | None:
     if not callable(backend):
         raise TypeError("refiner attention factory must return a callable")
     return backend
-
-
-def is_hopper_device(device: object = None) -> bool:
-    """Recognize the pinned FA3's SM90 target, not every architecture newer than it."""
-    import torch
-
-    if device is not None and torch.device(device).type != "cuda":
-        return False
-    if not torch.cuda.is_available():
-        return False
-    return tuple(torch.cuda.get_device_capability(device)) == (9, 0)
-
-
-def require_hopper_device(device: object) -> None:
-    if not is_hopper_device(device):
-        raise NotImplementedError(
-            "The native MAGI-2 Preview FA3 backend targets SM90. "
-            "Construct the model with an explicit compatible Preview attention factory on this device."
-        )

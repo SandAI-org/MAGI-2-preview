@@ -40,7 +40,7 @@ from inference.flash_mh_moe import (
 from torch.library import triton_op, wrap_triton
 
 from inference.common.magi2_config import ModelConfig, MoEConfig
-from inference.infra.attention_backends import build_preview_attention, require_hopper_device
+from inference.infra.attention_backends import build_preview_attention
 from inference.infra.distributed import psm
 from inference.infra.parallelism.all_to_all_primitive import (
     batch_scatter_head_gather_seqlen,
@@ -2106,7 +2106,6 @@ def _fa3_varlen_func_with_sink_inference(
     sink_layout: str,
     deterministic: bool = False,
 ) -> torch.Tensor:
-    require_hopper_device(q.device)
     from flash_attn_interface import flash_attn_3_cuda
     from magi_attn_extensions.fa3_interface_with_sink import FA3VarlenFuncWithSink, fa3_varlen_func_with_sink
 
@@ -2181,7 +2180,6 @@ def _flash_attn_with_sink_impl(
     attn_softcap: float,
     attn_sinks: Optional[torch.Tensor],
 ) -> torch.Tensor:
-    require_hopper_device(q.device)
     q, k, v = q.squeeze(0).bfloat16(), k.squeeze(0).bfloat16(), v.squeeze(0).bfloat16()
     if attn_sinks is not None and attn_sinks.numel() == 0:
         attn_sinks = None

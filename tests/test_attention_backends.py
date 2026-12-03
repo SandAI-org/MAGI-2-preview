@@ -20,14 +20,12 @@ import sys
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from inference.infra.attention_backends import (
     attention_factories,
     build_preview_attention,
     build_refiner_attention,
-    is_hopper_device,
-    require_hopper_device,
 )
 
 
@@ -109,36 +107,6 @@ class AttentionFactoriesTests(unittest.TestCase):
                         builder(None)
                 self.assertIsNone(build_preview_attention(None))
                 self.assertIsNone(build_refiner_attention(None))
-
-
-class ArchitectureTests(unittest.TestCase):
-    def _torch_boundary(self, capability, available=True):
-        get_capability = Mock(return_value=capability)
-        cuda = SimpleNamespace(is_available=Mock(return_value=available), get_device_capability=get_capability)
-        return SimpleNamespace(cuda=cuda, device=lambda device: SimpleNamespace(type=str(device).split(":")[0]))
-
-    def test_hopper_target_is_exact_and_uses_the_supplied_device(self):
-        for capability, expected in (((9, 0), True), ((9, 1), False), ((12, 0), False), ((8, 0), False)):
-            with self.subTest(capability=capability):
-                torch_boundary = self._torch_boundary(capability)
-                with patch.dict(sys.modules, {"torch": torch_boundary}):
-                    self.assertIs(is_hopper_device("cuda:3"), expected)
-                torch_boundary.cuda.get_device_capability.assert_called_once_with("cuda:3")
-
-    def test_cpu_and_unavailable_cuda_do_not_probe_a_gpu(self):
-        for device, available in (("cpu", True), ("cuda:0", False)):
-            with self.subTest(device=device, available=available):
-                torch_boundary = self._torch_boundary((9, 0), available)
-                with patch.dict(sys.modules, {"torch": torch_boundary}):
-                    self.assertFalse(is_hopper_device(device))
-                torch_boundary.cuda.get_device_capability.assert_not_called()
-
-    def test_native_preview_rejects_unsupported_device_without_loading_fa3(self):
-        torch_boundary = self._torch_boundary((12, 0))
-        with patch.dict(sys.modules, {"torch": torch_boundary}):
-            with self.assertRaisesRegex(NotImplementedError, "SM90"):
-                require_hopper_device("cuda:0")
-        self.assertNotIn("flash_attn_interface", sys.modules)
 
 
 if __name__ == "__main__":

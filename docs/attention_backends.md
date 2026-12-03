@@ -1,6 +1,6 @@
 # Explicit attention providers
 
-The native Preview implementation uses the pinned SM90 FlashAttention-3 sink extension. A newer compute capability is not automatically compatible with that binary. Native Refiner selection likewise checks the query's actual device for SM90; other devices use its existing FA2 route. Neither change substitutes approximate attention or changes checkpoint parameters.
+With no explicit provider, Preview and Refiner retain their existing native attention/CP routes and architecture selection. Preview loads its same FA3/sink libraries when the native route is called rather than at model-module import. Refiner's rotary import and backend selection are unchanged. No checkpoint parameters, default compiler mode, sampler, or native numerical operations are changed.
 
 An integration can replace the attention/CP boundary without replacing the model, sampler, routing, or weights. For a provider whose compiled route has not been independently verified, use eager native model blocks. The following example requires a fresh process, before any native model imports:
 
@@ -9,7 +9,6 @@ import sys
 
 from magi_compiler.config import CompileMode, get_compile_config
 
-from inference.common.magi2_config import load_config
 from inference.infra.attention_backends import attention_factories
 
 if any(name in sys.modules for name in (
@@ -17,7 +16,7 @@ if any(name in sys.modules for name in (
 )):
     raise RuntimeError("Initialize this eager integration in a fresh process before native model imports.")
 
-config = load_config(config_path, cli_parse_args=False)
+# config is a caller-provided Magi2Config; configuration loading is unchanged.
 compiler_config = get_compile_config()
 previous_mode = compiler_config.compile_mode
 try:
@@ -70,12 +69,12 @@ backend(
 ) -> output
 ```
 
-The input/output layout and communication ownership are the same as Preview. `cp_split_sizes` is the original list. For local attention, all sparse range/type metadata is passed unchanged from the official handler. Preserve its exact query/KV visibility and range-union semantics; do not silently replace it with dense, causal, or one-dimensional sliding-window attention. Absent `q_ranges` selects the original non-local dense route. Native modality permutation and optional gating remain outside the provider.
+The input/output layout and communication ownership are the same as Preview. `cp_split_sizes` is the original list. For local attention, all sparse range/type metadata is passed unchanged from the official handler. Preserve its exact query/KV visibility and range-union semantics; do not silently replace it with dense, causal, or one-dimensional sliding-window attention. Absent `q_ranges` identifies native non-local mode: an injected provider must preserve its dense semantics or reject it explicitly, not silently fall back. With no provider, the original native dense helper remains unchanged. Native modality permutation and optional gating remain outside the provider.
 
-The native FlashAttention rotary implementation is loaded when called, not while the model module is imported; it is not replaced by an alternate rotary formula.
+Refiner continues using its existing FlashAttention rotary implementation; this API changes neither its loading nor its formula.
 
 ## Dependencies and validation boundary
 
 The provider module itself imports neither PyTorch nor GPU backend packages. Models still require their ordinary PyTorch, Triton, MagiCompiler, and MoE dependencies. No fake GPU extension or fake model is installed. An injected provider must implement its own execution/compilation compatibility; use an eager integration until its compiled route is independently verified.
 
-The stdlib-only tests validate factory scope, capture, rejection, thread isolation, import laziness, and architecture selection with a mocked device-query boundary. They do not validate tensor numerics, checkpoint loading, or distributed execution. Those require separate actual-device tests using the pinned runtime and real model inputs.
+The stdlib-only tests validate factory scope, capture, rejection, thread isolation, and import laziness. Real-dependency CPU checks can validate module imports, parameter signatures, and helper dispatch with explicitly substituted GPU-kernel boundaries. They do not validate native GPU numerics, gradients, compilation, checkpoint loading, or distributed execution. Those require separate actual-device tests using the pinned runtime and real model inputs.
