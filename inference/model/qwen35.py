@@ -259,6 +259,19 @@ class Qwen35TextEncoder:
         self.device = str(device)
         return self
 
+    def _warn_if_truncated(self, inputs) -> None:
+        """Warn when the tokenizer clipped the caption at ``max_length``.
+
+        ``truncation=True`` is silent, and a clipped caption usually loses the
+        timeline at the end of the structured prompt.
+        """
+        length = inputs["input_ids"].shape[1]
+        if length >= self.max_length:
+            print(
+                f"[magi2] warning: prompt reached the {self.max_length}-token limit; "
+                "the text encoder input may be truncated"
+            )
+
     def _normalize_prompt(self, prompt: str) -> str:
         try:
             parsed_json = json.loads(prompt)
@@ -282,6 +295,7 @@ class Qwen35TextEncoder:
             max_length=self.max_length,
             truncation=True,
         )
+        self._warn_if_truncated(inputs)
         offsets = inputs["offset_mapping"][0]
         start_char_idx = prompt.find(target_str)
         if start_char_idx == -1:
@@ -324,7 +338,9 @@ class Qwen35TextEncoder:
             padding="longest",
             max_length=self.max_length,
             truncation=True,
-        ).to(device)
+        )
+        self._warn_if_truncated(inputs)
+        inputs = inputs.to(device)
         outputs = self.text_model(
             input_ids=inputs["input_ids"],
             attention_mask=inputs["attention_mask"],
