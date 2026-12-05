@@ -119,6 +119,21 @@ def inline_string(text: str, *, collapse_string_whitespace: bool) -> str:
     )
 
 
+def escape_key(text: str) -> str:
+    """Render a JSON key as a single Markdown label.
+
+    Keys become headings and ``key: value`` labels, so a line break inside a key
+    would start a new Markdown line and a leading ``#`` would start a heading.
+    Values already go through :func:`inline_string`; keys need the same escaping
+    plus the leading-hash guard.
+    """
+
+    escaped = inline_string(str(text), collapse_string_whitespace=False)
+    if escaped.startswith("#"):
+        escaped = "\\" + escaped
+    return escaped
+
+
 def primitive_to_text(
     value: Any,
     *,
@@ -206,9 +221,10 @@ def heading(level: int, title: str, *, max_heading_level: int = 6) -> str:
     """Return a Markdown heading, falling back to bold labels beyond H6."""
 
     safe_level = max(1, min(level, max_heading_level))
+    safe_title = escape_key(title)
     if level <= max_heading_level:
-        return f"{'#' * safe_level} {title}"
-    return f"*{title}*"
+        return f"{'#' * safe_level} {safe_title}"
+    return f"*{safe_title}*"
 
 
 def render_inline_list(
@@ -246,7 +262,7 @@ def render_inline_list(
             for key, child in iter_object_pairs(item):
                 if is_primitive(child):
                     inner.append(
-                        f"{key}:"
+                        f"{escape_key(key)}:"
                         + primitive_to_text(
                             child,
                             quote_strings=quote_strings,
@@ -306,7 +322,7 @@ def render_value(
             # Only direct primitive leaves under top-level sections omit their keys.
             lines.append(text)
         else:
-            lines.append(f"{key}:{text}")
+            lines.append(f"{escape_key(key)}:{text}")
         return
 
     if isinstance(value, list):
@@ -325,7 +341,7 @@ def render_value(
             lines.append(heading(level, key, max_heading_level=max_heading_level))
             lines.append("")
         for idx, item in enumerate(value, start=1):
-            item_title = f"{key}{idx}" if key else f"item{idx}"
+            item_title = f"{escape_key(key)}{idx}" if key else f"item{idx}"
             if is_primitive(item):
                 text = primitive_to_text(
                     item,

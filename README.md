@@ -135,13 +135,12 @@ through a prompt-enhancement (PE) step before encoding:
   [`inference/prompt_enhancement/prompts/i2v.md`](inference/prompt_enhancement/prompts/i2v.md)
 
 Both templates ask an instruction-following LLM for a structured JSON caption of
-the 10-second clip; the result is then rendered to readable Markdown and passed
-downstream. The reference client in
+the 10-second clip; the result is validated against the response schema, then
+rendered to readable Markdown and passed downstream. The reference client in
 [`inference/prompt_enhancement/`](inference/prompt_enhancement/) talks to an
-OpenAI-compatible endpoint — set `API_KEY` in
-[`enhancer.py`](inference/prompt_enhancement/enhancer.py) to enable it, or
-subclass `LLMClient` for your own provider. Leave `API_KEY` empty to skip PE and
-use the raw prompt as-is.
+OpenAI-compatible endpoint; export `MAGI2_PE_API_KEY` to enable it, or subclass
+`LLMClient` for your own provider. `MAGI2_PE_BASE_URL` overrides the endpoint.
+With no key set, PE is skipped and the raw prompt is used as-is.
 
 [`assets/`](assets) ships example prompts that are already PE-enhanced
 (`sample_000.txt` and `sample_002.txt`). You can still generate without running
