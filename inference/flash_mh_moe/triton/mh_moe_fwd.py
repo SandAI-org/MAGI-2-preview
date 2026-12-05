@@ -220,7 +220,7 @@ def _scatter_back(
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _select_block_config(d_expert: int) -> tuple[int, int, int, int, int]:
+def _select_block_config(d_expert: int = 32) -> tuple[int, int, int, int, int]:
     """(BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS) for d_head=256."""
     # The two-stage tile requires 120 KiB of shared memory per block.
     props = triton.runtime.driver.active.utils.get_device_properties(torch.cuda.current_device())
