@@ -1609,6 +1609,7 @@ class Attention(torch.nn.Module):
     """
 
     config: AttentionConfig
+    window_attention_fn = staticmethod(flex_flash_attn_with_cp)
 
     def __init__(self, config: AttentionConfig):
         super().__init__()
@@ -1731,7 +1732,7 @@ class Attention(torch.nn.Module):
                 getattr(local_attn_handler, "auto_range_merge", False)
             )
             sparse_load = bool(getattr(local_attn_handler, "sparse_load", False))
-            self_attn_out = flex_flash_attn_with_cp(
+            self_attn_out = self.window_attention_fn(
                 q,
                 k,
                 v,

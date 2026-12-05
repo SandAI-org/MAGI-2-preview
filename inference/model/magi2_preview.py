@@ -31,12 +31,6 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 from einops import rearrange, repeat
-from flash_attn_interface import flash_attn_3_cuda
-from magi_attn_extensions.fa3_interface_with_sink import (
-    FA3VarlenFuncWithSink,
-    fa3_func_with_sink,
-    fa3_varlen_func_with_sink,
-)
 from magi_compiler import magi_compile, magi_register_custom_op
 from inference.flash_mh_moe import (
     compute_topk_probs_and_indices as _mh_moe_compute_topk,
@@ -2111,6 +2105,12 @@ def _fa3_varlen_func_with_sink_inference(
     sink_layout: str,
     deterministic: bool = False,
 ) -> torch.Tensor:
+    from flash_attn_interface import flash_attn_3_cuda
+    from magi_attn_extensions.fa3_interface_with_sink import (
+        FA3VarlenFuncWithSink,
+        fa3_varlen_func_with_sink,
+    )
+
     if torch.is_grad_enabled():
         return fa3_varlen_func_with_sink(
             q,
@@ -2208,6 +2208,8 @@ def _flash_attn_with_sink_impl(
             deterministic=os.environ.get("MAGI2_DETERMINISTIC", "0") == "1",
         )
     else:
+        from magi_attn_extensions.fa3_interface_with_sink import fa3_func_with_sink
+
         out = fa3_func_with_sink(
             q.unsqueeze(0),
             k.unsqueeze(0),
@@ -2324,6 +2326,8 @@ class AttentionConfig:
 
 
 class Attention(nn.Module):
+    attention_fn = staticmethod(flash_attn_with_sink)
+
     def __init__(self, config: AttentionConfig):
         super().__init__()
         self.config = config
@@ -2407,7 +2411,7 @@ class Attention(nn.Module):
         sin_emb, cos_emb = rope.tensor_split(2, -1)
         q = apply_rotary_emb_torch(q, cos_emb, sin_emb)
         k = apply_rotary_emb_torch(k, cos_emb, sin_emb)
-        out = flash_attn_with_sink(
+        out = self.attention_fn(
             q,
             k,
             v,

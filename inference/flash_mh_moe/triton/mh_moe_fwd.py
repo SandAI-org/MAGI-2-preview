@@ -220,12 +220,15 @@ def _scatter_back(
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def _select_block_config() -> tuple[int, int, int, int, int]:
+def _select_block_config(d_expert: int = 32) -> tuple[int, int, int, int, int]:
     """(BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS) for d_head=256."""
-    major, _ = torch.cuda.get_device_capability()
-    if major >= 10:  # Blackwell
-        return (128, 64, 32, 2, 8)
-    return (128, 64, 32, 2, 8)  # Hopper
+    # The two-stage tile requires 120 KiB of shared memory per block.
+    props = triton.runtime.driver.active.utils.get_device_properties(torch.cuda.current_device())
+    if props["max_shared_mem"] < 120 * 1024:
+        if d_expert % 64 == 0:
+            return (64, 64, 64, 1, 8)
+        return (64, 64, 32, 2, 8)
+    return (128, 64, 32, 2, 8)
 
 
 def mh_moe_fwd_func(
@@ -260,7 +263,7 @@ def mh_moe_fwd_func(
     num_heads = x.size(1)
     d_head, d_expert = x.size(2), W_down.size(1)
 
-    BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS = _select_block_config()
+    BLOCK_T, BLOCK_DH, BLOCK_DE, NUM_STAGES, NUM_WARPS = _select_block_config(d_expert)
     assert d_head % BLOCK_DH == 0, f"d_head={d_head} must be divisible by {BLOCK_DH}"
     assert d_expert % BLOCK_DE == 0, f"d_expert={d_expert} must be divisible by {BLOCK_DE}"
 
