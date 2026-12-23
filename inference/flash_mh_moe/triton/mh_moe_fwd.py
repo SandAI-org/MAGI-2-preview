@@ -194,25 +194,78 @@ def _scatter_back(
     num_flatten_experts: int,
     num_heads: int,
 ) -> torch.Tensor:
-    """Scatter prob-weighted expert outputs back to (S, H, D) deterministically."""
-    H, D = ref_y.size(1), ref_y.size(2)
+    """Scatter prob-weighted expert outputs back to (S, H, D) deterministically.
+
+    Avoids ``Tensor.scatter_add_``, which dispatches non-deterministic CUDA atomics
+    when ``torch.use_deterministic_algorithms(True)`` is not globally enabled and
+    accumulates in BF16. Instead, stably sorts by destination row (preserving
+    ascending expert-ID order) and accumulates in FP32.
+    """
+    S, H, D = ref_y.size(0), ref_y.size(1), ref_y.size(2)
+    T = y_sorted.size(0)
+    if T == 0:
+        return torch.zeros_like(ref_y)
+
+    num_rows = S * H
     num_experts_per_head = num_flatten_experts // num_heads
 
-    y = torch.zeros_like(ref_y).view(-1, D)  # (S*H, D)
-
     expert_seqlens = expert_offsets.diff()
-    head_id_values = torch.arange(num_flatten_experts, device=gather_ids.device) // num_experts_per_head
-    head_ids = torch.repeat_interleave(head_id_values, expert_seqlens)
+    head_id_values = (
+        torch.arange(num_flatten_experts, device=gather_ids.device)
+        // num_experts_per_head
+    )
+    head_ids = torch.repeat_interleave(head_id_values, expert_seqlens, output_size=T)
 
     if num_heads == 1:
         scatter_idx = gather_ids.long()
     else:
         scatter_idx = gather_ids.long() * num_heads + head_ids.long()
 
-    scatter_idx = scatter_idx.unsqueeze(-1).expand_as(y_sorted)
-    y.scatter_add_(0, scatter_idx, y_sorted.to(y.dtype))
+    # Stable sort keeps experts for each (token, head) row in ascending expert-ID order.
+    order = torch.argsort(scatter_idx, stable=True)
+    sorted_idx = scatter_idx.index_select(0, order)
 
-    return y.view_as(ref_y)
+    # Fast path: every (token, head) row receives exact top_k experts.
+    # Since sorted_idx is non-decreasing, checking the first and last columns of the
+    # reshaped (num_rows, top_k) view is necessary and sufficient for exact uniformity.
+    if num_rows > 0 and T % num_rows == 0:
+        top_k = T // num_rows
+        sorted_idx_2d = sorted_idx.view(num_rows, top_k)
+        expected = torch.arange(num_rows, device=gather_ids.device)
+        if bool(
+            (
+                (sorted_idx_2d[:, 0] == expected)
+                & (sorted_idx_2d[:, -1] == expected)
+            )
+            .all()
+            .item()
+        ):
+            out = torch.empty((num_rows, D), device=y_sorted.device, dtype=ref_y.dtype)
+            order_2d = order.view(num_rows, top_k)
+            # Chunk over rows to keep peak temporary FP32 memory < 64 MB.
+            chunk = 8192
+            for r0 in range(0, num_rows, chunk):
+                r1 = min(r0 + chunk, num_rows)
+                ord_c = order_2d[r0:r1].reshape(-1)
+                out[r0:r1] = (
+                    y_sorted.index_select(0, ord_c)
+                    .view(r1 - r0, top_k, D)
+                    .float()
+                    .sum(dim=1)
+                    .to(ref_y.dtype)
+                )
+            return out.view_as(ref_y)
+
+    # General collision-free fallback for arbitrary / non-uniform routing counts.
+    _, counts = torch.unique_consecutive(sorted_idx, return_counts=True)
+    group_starts = counts.cumsum(0) - counts
+    starts = torch.repeat_interleave(group_starts, counts, output_size=T)
+    slot = torch.arange(T, device=y_sorted.device) - starts
+    max_k = int(counts.max().item())
+
+    buf = torch.zeros((num_rows, max_k, D), device=y_sorted.device, dtype=torch.float32)
+    buf[sorted_idx, slot] = y_sorted.index_select(0, order).float()
+    return buf.sum(dim=1).to(ref_y.dtype).view_as(ref_y)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
